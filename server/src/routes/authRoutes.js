@@ -1,11 +1,19 @@
 import { Router } from 'express';
+import { rateLimit } from 'express-rate-limit';
 import { login,logout,me,publicConfig } from '../controllers/authController.js';
 import { auth, requireAccessApprover } from '../middleware/auth.js';
 import { decideAccessRequest, pendingAccessRequests } from '../services/accessRequests.js';
 import { requireGoogleCredential } from '../middleware/validate.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 const router=Router();
-router.post('/auth/google',requireGoogleCredential,asyncHandler(login));
+const googleLoginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 30,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  message: { error: 'Terlalu banyak percobaan login. Coba lagi nanti.' }
+});
+router.post('/auth/google',googleLoginLimiter,requireGoogleCredential,asyncHandler(login));
 router.post('/logout',logout);
 router.get('/me',auth,me);
 router.get('/public-config',publicConfig);

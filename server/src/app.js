@@ -6,6 +6,7 @@ import authRoutes from './routes/authRoutes.js';
 import orderRoutes from './routes/orderRoutes.js';
 import { errorHandler, notFound } from './middleware/errorHandler.js';
 const app=express();
+app.set('trust proxy', 'loopback');
 app.disable('x-powered-by');
 app.use(cors({
   origin(origin, callback) {
