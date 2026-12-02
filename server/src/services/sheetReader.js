@@ -8,10 +8,7 @@ export function selectMonthTab(titles, month, year){
    || titles.find(title => names.includes(normalize(title)))
    || null;
 }
-export async function loadSource(sheets,id,channel,month,year){
- if(!id)return {items:[],warning:`${channel}: ID spreadsheet belum diisi`};
- const meta=await sheets.spreadsheets.get({spreadsheetId:id,fields:'sheets(properties(title,gridProperties(rowCount)))'});
- const sheetMetadata=meta.data.sheets||[];
+export function availablePeriodsFor(sheetMetadata, year) {
  const titles=sheetMetadata.map(x=>x.properties.title);
  const availablePeriods = [];
  for (const candidateYear of [year, year - 1]) {
@@ -22,11 +19,44 @@ export async function loadSource(sheets,id,channel,month,year){
      }
    }
  }
- const target=selectMonthTab(titles,month,year);
- if(!target)return {items:[],missingTab:true,availablePeriods,warning:`${channel}: tab bulan ${monthNames[month-1]} ${year} tidak ditemukan`};
- const escaped=target.replace(/'/g,"''");const targetMetadata=sheetMetadata.find(x=>x.properties.title===target);const rowCount=Math.min(targetMetadata?.properties?.gridProperties?.rowCount||5000,12000);
- const r=await sheets.spreadsheets.get({spreadsheetId:id,ranges:[`'${escaped}'!A1:Q${rowCount}`],includeGridData:true,fields:'sheets(merges,data(rowData(values(formattedValue,effectiveFormat(backgroundColor,backgroundColorStyle),userEnteredFormat(backgroundColor,backgroundColorStyle)))))'});
- const rows=r.data.sheets?.[0]?.data?.[0]?.rowData||[];
- const merges=r.data.sheets?.[0]?.merges||[];
- return {items:mapRows(rows,channel,year,merges),tab:target,availablePeriods};
+ return availablePeriods;
+}
+
+export async function readChannelPeriods(sheets, id, channel, periods, metadata, request) {
+ const targets = periods.map(period => {
+   const [year, month] = period.split('-').map(Number);
+   const title = selectMonthTab(metadata.map(x => x.properties.title), month, year);
+   const rows = Math.min(metadata.find(x => x.properties.title === title)?.properties?.gridProperties?.rowCount || 5000, 12000);
+   return { period, year, month, title, range: title ? `'${title.replace(/'/g, "''")}'!A1:Q${rows}` : null };
+ });
+ const ranges = targets.filter(x => x.range).map(x => x.range);
+ let values = [], formats = [];
+ if (ranges.length) {
+   // values.batchGet cannot return cell colours/merges, which encode business statuses.
+   const valueResponse = await request('values.batchGet', () => sheets.spreadsheets.values.batchGet({
+     spreadsheetId: id, ranges, valueRenderOption: 'FORMATTED_VALUE'
+   }, { timeout: 10000, retry: false }));
+   values = valueResponse.data.valueRanges || [];
+   if (values.length !== ranges.length) throw new Error('Incomplete Sheets values response');
+   const formatResponse = await request('formats.get', () => sheets.spreadsheets.get({
+     spreadsheetId: id, ranges, includeGridData: true,
+     fields: 'sheets(properties(title),merges,data(startRow,startColumn,rowData(values(effectiveFormat(backgroundColor,backgroundColorStyle),userEnteredFormat(backgroundColor,backgroundColorStyle)))))'
+   }, { timeout: 10000, retry: false }));
+   formats = formatResponse.data.sheets || [];
+ }
+ let index = 0;
+ return Object.fromEntries(targets.map(({ period, year, month, title }) => {
+   const availablePeriods = availablePeriodsFor(metadata, year);
+   if (!title) return [period, { items: [], tab: null, missingTab: true, availablePeriods,
+     warning: `${channel}: tab bulan ${monthNames[month - 1]} ${year} tidak ditemukan` }];
+   const data = values[index++]?.values || [];
+   const format = formats.find(sheet => sheet.properties?.title === title);
+   // Never silently interpret a missing format response as regular/unshipped orders.
+   if (!format) throw new Error('Incomplete Sheets format response');
+   const formatRows = format.data?.[0]?.rowData || [];
+   const rows = data.map((row, rowIndex) => ({ values: row.map((value, colIndex) => ({
+     ...formatRows[rowIndex]?.values?.[colIndex], formattedValue: String(value ?? '')
+   })) }));
+   return [period, { items: mapRows(rows, channel, year, format.merges || []), tab: title, availablePeriods }];
+ }));
 }

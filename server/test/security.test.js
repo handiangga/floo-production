@@ -43,7 +43,8 @@ test('Google login is rate limited per client behind the loopback proxy', async 
     ['/public-config', 'GET', 200],
     ['/logout', 'POST', 200],
     ['/orders', 'GET', 401],
-    ['/access-requests', 'GET', 401]
+    ['/access-requests', 'GET', 401],
+    ['/orders/refresh', 'POST', 401]
   ]) {
     const response = await fetch(base + path, {
       method, headers: { 'X-Forwarded-For': '198.51.100.10' }
