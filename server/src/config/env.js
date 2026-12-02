@@ -18,6 +18,8 @@ export const env = {
   clientSecret: process.env.GOOGLE_CLIENT_SECRET,
   refreshToken: process.env.GOOGLE_REFRESH_TOKEN,
   sheetsServiceAccount: process.env.GOOGLE_SERVICE_ACCOUNT_JSON,
+  sheetsCacheDir: process.env.SHEETS_CACHE_DIR?.trim(),
+  sheetsCacheTtlMs: Math.max(60000, Number(process.env.SHEETS_CACHE_TTL_SECONDS || 60) * 1000 || 60000),
   allowedEmails: list(process.env.ALLOWED_EMAILS).map(email => email.toLowerCase()),
   accessApproverEmail: process.env.ACCESS_APPROVER_EMAIL?.trim().toLowerCase(),
   accessRequestsFile: process.env.ACCESS_REQUESTS_FILE?.trim(),

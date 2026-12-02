@@ -61,6 +61,10 @@ export default function LoginPage({ onLogin }) {
           Permintaan akses menunggu persetujuan. Masuk lagi dengan akun yang sama setelah disetujui.
         </p>}
         {config && !id && <p className="text-red-500 text-sm mt-4">GOOGLE_CLIENT_ID belum dikonfigurasi.</p>}
+        <nav aria-label="Ketentuan aplikasi" className="mt-8 text-xs text-gray-500 flex justify-center gap-5">
+          <a className="underline underline-offset-4" href="/privacy.html">Privacy Policy</a>
+          <a className="underline underline-offset-4" href="/terms.html">Terms of Service</a>
+        </nav>
       </div>
     </main>
   );
