@@ -108,3 +108,5 @@
   .report-page .channel{white-space:nowrap}.report-page .date-pill,.report-page .stage-pill,.report-page .status-pill,.report-page .category-pill{white-space:normal;font-size:7pt;padding:2px 3px}
   .report-page .orders-table th:last-child,.report-page .orders-table td:last-child{display:none}
 }
+
+.dashboard-period-note{margin:0 0 16px;color:var(--muted);font-size:12px;line-height:1.7}

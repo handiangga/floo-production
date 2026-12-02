@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Download, RotateCcw } from 'lucide-react';
 import OrdersTable from '../components/orders/OrdersTable';
 import { exportOrdersCsv } from '../utils/exportOrders';
+import { sumQty } from '../utils/orderSummary';
 
 export default function MonitoringPage({ query, onQuery, items, today, onDetail, presetStatus = 'all', onPresetUsed }) {
   const [page, setPage] = useState(1);
@@ -43,7 +44,7 @@ export default function MonitoringPage({ query, onQuery, items, today, onDetail,
     </div>
     <OrdersTable items={pageItems} today={today} onDetail={onDetail} />
     <footer className="monitor-pagination no-print">
-      <span>Menampilkan {filteredItems.length ? start + 1 : 0}–{Math.min(start + pageSize, filteredItems.length)} dari {filteredItems.length} pesanan</span>
+      <span>Menampilkan {filteredItems.length ? start + 1 : 0}–{Math.min(start + pageSize, filteredItems.length)} dari {filteredItems.length} baris item · {sumQty(filteredItems)} pcs</span>
       <label>Data per halaman<select value={pageSize} onChange={e => setPageSize(Number(e.target.value))}><option value={50}>50</option><option value={100}>100</option></select></label>
       <div><button disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)}>‹ Sebelumnya</button><b>Halaman {currentPage} / {totalPages}</b><button disabled={currentPage === totalPages} onClick={() => setPage(currentPage + 1)}>Berikutnya ›</button></div>
     </footer>
