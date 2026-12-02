@@ -1,18 +1,14 @@
 import { CalendarDays, ChevronDown, RefreshCw } from 'lucide-react';
 const titles = { Dashboard: ['Dashboard', 'Ringkasan produksi dan pengiriman pesanan dari Shopee, TikTok, dan WhatsApp'], 'Monitoring Pesanan': ['Monitoring Pesanan', 'Telusuri status setiap pesanan produksi'], 'Laporan Deadline': ['Laporan Deadline', 'Prioritaskan pesanan yang membutuhkan tindak lanjut'] };
-import { currentMonth } from '../../utils/dates';
 
-function getMonthOptions(selectedMonth) {
-  const [year, month] = currentMonth().split('-').map(Number);
+function getMonthOptions(selectedMonth, availablePeriods) {
   const formatter = new Intl.DateTimeFormat('id-ID', { month: 'long', year: 'numeric', timeZone: 'UTC' });
-  const months = new Set(Array.from({ length: 3 }, (_, index) =>
-    new Date(Date.UTC(year, month - 1 - index, 1)).toISOString().slice(0, 7)
-  ));
+  const months = new Set(availablePeriods);
   months.add(selectedMonth);
   return [...months].sort().reverse().map(value => [value, formatter.format(new Date(value + '-01T00:00:00Z'))]);
 }
 
-export default function Header({ page, month, setMonth, channel, setChannel, updated, user }) { const monthOptions = getMonthOptions(month);
+export default function Header({ page, month, setMonth, channel, setChannel, updated, user, availablePeriods = [] }) { const monthOptions = getMonthOptions(month, availablePeriods);
   const [title, subtitle] = titles[page] || titles.Dashboard; return <header className="topbar no-print"><div className="page-title"><h2>{title}</h2><p>{subtitle}</p></div><div className="header-actions"><label className="control" style={{ position: 'relative' }}>
       <CalendarDays size={17} aria-hidden="true" />
       <span aria-hidden="true">{monthOptions.find(([value]) => value === month)?.[1]}</span>

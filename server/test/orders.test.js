@@ -169,6 +169,10 @@ test('mapRows handles Sheets sparse RGB objects for pure red and pure green', ()
 });
 
 test('selectMonthTab prioritizes the requested year over an older or generic tab', () => {
+  assert.equal(selectMonthTab(['NOVEMBER', 'DESEMBER'], 12, 2026), 'DESEMBER');
+  assert.equal(selectMonthTab(['NOV 26', 'DES 26'], 12, 2026), 'DES 26');
+  assert.equal(selectMonthTab(['November 2026', 'Desember 2026'], 12, 2026), 'Desember 2026');
+  assert.equal(selectMonthTab(['NOV 26', 'DES 26'], 10, 2026), null);
   assert.equal(selectMonthTab(['Oktober', 'Oktober 2025', 'Oktober 2026'], 10, 2026), 'Oktober 2026');
   assert.equal(selectMonthTab(['OKT 25', 'OKT 26'], 10, 2026), 'OKT 26');
   assert.equal(selectMonthTab(['Oktober'], 10, 2026), 'Oktober');

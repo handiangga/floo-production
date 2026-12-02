@@ -1,3 +1,43 @@
-import {useEffect,useState} from 'react';
-import {getOrders} from '../services/orderService';
-export function useOrders(user,month){const[items,setItems]=useState([]),[warnings,setWarnings]=useState([]),[updated,setUpdated]=useState(null),[error,setError]=useState('');const [loadedMonth,setLoadedMonth]=useState(null);useEffect(()=>{if(!user)return;let active=true,retryTimer;const load=async(retry=false)=>{try{const data=await getOrders(month);if(active){setItems(data.items||[]);setLoadedMonth(month);setWarnings(data.warnings||[]);setUpdated(data.updatedAt);setError('')}}catch(e){if(!active)return;if(!retry){retryTimer=setTimeout(()=>load(true),1500);return}setError(e.message)}};load();const timer=setInterval(load,60000);return()=>{active=false;clearInterval(timer);clearTimeout(retryTimer)}},[user,month]);return {items:loadedMonth===month?items:[],warnings,updated,error};}
+import { useEffect, useState } from 'react';
+import { getOrders } from '../services/orderService';
+
+export function useOrders(user, month, includeBacklog = false) {
+  const [result, setResult] = useState({ items: [], warnings: [], availablePeriods: [] });
+  const [error, setError] = useState('');
+  const requestKey = user ? `${user.email}:${month}:${includeBacklog}` : null;
+
+  useEffect(() => {
+    if (!requestKey) return;
+    let active = true;
+    let timer;
+
+    async function load(retry = false) {
+      try {
+        const data = await getOrders(month, includeBacklog);
+        if (!active) return;
+        setResult({ ...data, requestKey });
+        setError('');
+      } catch (error) {
+        if (!active) return;
+        if (!retry) {
+          timer = setTimeout(() => load(true), 1500);
+          return;
+        }
+        setError(error.message);
+      }
+      if (active) timer = setTimeout(() => load(), 60000);
+    }
+
+    load();
+    return () => { active = false; clearTimeout(timer); };
+  }, [requestKey, month, includeBacklog]);
+
+  const loaded = result.requestKey === requestKey;
+  return {
+    items: loaded ? result.items || [] : [],
+    warnings: loaded ? result.warnings || [] : [],
+    availablePeriods: loaded ? result.availablePeriods || [] : [],
+    updated: loaded ? result.updatedAt : null,
+    error,
+  };
+}
