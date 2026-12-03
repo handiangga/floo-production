@@ -34,7 +34,7 @@ async function fixture(t) {
   await git('add','.');await git('commit','-qm','initial fixture');await git('remote','add','origin',origin);await git('push','-q','origin','master');
   const old=(await git('rev-parse','HEAD')).trim();
   await mkdir(join(app,'server/node_modules/express'),{recursive:true});await writeFile(join(app,'server/node_modules/express/package.json'),'{}');
-  await mkdir(join(app,'server/.runtime/sheets'),{recursive:true});await writeFile(join(app,'server/.runtime/sheets/latest.json'),'latest-cache');
+  await mkdir(join(app,'server/.runtime/sheets'),{recursive:true});await writeFile(join(app,'server/.runtime/sheets/latest.json'),'"latest-cache"');
   await writeFile(join(app,'server/.env'),'PORT=4020\nGOOGLE_REFRESH_TOKEN=private-fixture-old\n');
   await build(app,'old');
   const access=join(root,'access-requests.json');await writeFile(access,'[{"id":"latest-approval"}]');
@@ -160,4 +160,36 @@ test('Bash entrypoints parse and do not run sudo/root installers implicitly',{sk
   for(const file of ['update-floo-production.sh','recover-floo-production.sh','install.sh']) await execute('bash',['-n',join(ops,file)]);
   const bootstrap=await readFile(join(ops,'update-floo-production.sh'),'utf8');
   assert.ok(bootstrap.includes('flock -n 9'));assert.ok(!bootstrap.includes('sudo bash'));
+});
+
+test('retention keeps fourteen newest plus protected known-good, manual backups and unrelated applications',{skip:!linux},async t=>{
+  const f=await fixture(t);await mkdir(f.cfg.state,{recursive:true});
+  const backups=[];
+  for(let i=0;i<16;i++)backups.push(await createBackup(f.cfg,f.cfg.app,f.old,null,f.run));
+  await writeFile(join(f.cfg.backups,'manual-floo-backup.tar.gz'),'manual');
+  await writeFile(join(f.cfg.backups,'other-app-auto-backup.tar.gz'),'another application');
+  const removed=await cleanupBackups(f.cfg,[backups[0]],f.run);
+  assert.equal(removed.length,1);
+  assert.ok(await exists(backups[0]));
+  for(const file of backups.slice(-14))assert.ok(await exists(file));
+  assert.ok(await exists(join(f.cfg.backups,'manual-floo-backup.tar.gz')));
+  assert.ok(await exists(join(f.cfg.backups,'other-app-auto-backup.tar.gz')));
+});
+
+test('backup validates environment, approvals, cache archive and every checksum; corruption is rejected',{skip:!linux},async t=>{
+  const f=await fixture(t);await mkdir(f.cfg.state,{recursive:true});
+  const backup=await createBackup(f.cfg,f.cfg.app,f.old,null,f.run);
+  const manifest=await validateBackup(f.cfg,backup,f.run);
+  assert.ok(manifest.operational.environment.sha256 && manifest.operational.accessRequests.sha256 && manifest.operational.cache.sha256);
+  await writeFile(backup+'.sha256','0'.repeat(64));
+  await assert.rejects(validateBackup(f.cfg,backup,f.run),/SHA-256/);
+  await assert.rejects(validateBackup(f.cfg,join(f.root,'outside.tar.gz'),f.run),/path/);
+});
+
+test('Git stash survives activation and is retained in original legacy checkout',{skip:!linux},async t=>{
+  const f=await fixture(t);await writeFile(join(f.cfg.app,'version.txt'),'private local security patch');
+  await f.git('stash','push','-m','fixture-security-hardening');
+  const state=await f.create().deploy();
+  const stashes=await execute('git',['stash','list'],{cwd:state.previousRelease});
+  assert.ok(stashes.includes('fixture-security-hardening'));
 });
