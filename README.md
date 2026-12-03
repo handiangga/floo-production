@@ -24,4 +24,6 @@ Stack: Node.js/Express, React Vite, Tailwind CSS, SweetAlert2, Google Sign-In.
 
 ## Audit and deployment
 
+Current production maintenance: [final hardening report, 3 December 2026](docs/FINAL-HARDENING-2026-12-03.md) and [staged deployment/recovery runbook](ops/README.md). These supersede the older deployment procedure below. Installation and production deployment remain operator actions.
+
 See [audit report](docs/AUDIT-2026-12-02.md) and [server deployment/rollback instructions](docs/DEPLOYMENT-2026-12-02.md). Shared Sheets caching and the global read gate require all workers on one host to use the same private persistent directory.
