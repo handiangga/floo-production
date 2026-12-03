@@ -10,7 +10,7 @@ tools="$state/tools/current"
 command -v node >/dev/null || { echo 'Node.js is required.' >&2; exit 1; }
 node --check "$tools/cli.mjs" >/dev/null
 case "${1:-}" in
-  --status|--logs|--backups|--sheets24|--sheets-errors)
+  --status|--logs|--backups|--sheets24|--sheets-errors|--verify-backup)
     exec node "$tools/cli.mjs" "$@"
     ;;
 esac

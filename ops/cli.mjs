@@ -1,9 +1,10 @@
 import { readFile, readdir, lstat, readlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { userInfo } from 'node:os';
-import { production, snapshotStatus, backupPattern, json } from './common.mjs';
+import { production, snapshotStatus, backupPattern, json, safeFailure } from './common.mjs';
 import { createDeployer } from './deploy.mjs';
 import { sheetsReport } from './sheets-report.mjs';
+import { validateBackup } from './backup.mjs';
 
 process.stdout.on('error',()=>{}); process.stderr.on('error',()=>{});
 const cfg={...production};
@@ -25,6 +26,9 @@ try {
   } else if(['--sheets24','--sheets-errors'].includes(action)) {
     const report=await sheetsReport(cfg);
     console.log(JSON.stringify(action==='--sheets-errors'?{available:report.available,incomplete:report.incomplete,errors:report.recentErrors}:report,null,2));
+  } else if(action==='--verify-backup'&&process.argv[3]) {
+    const manifest=await validateBackup(cfg,process.argv[3]);
+    console.log(JSON.stringify({valid:true,commit:manifest.commit,createdAt:manifest.createdAt,recoveryFilesVerified:true}));
   } else {
     const lock=await readlink('/proc/self/fd/9').catch(()=>null);
     if(lock!==join(cfg.state,'deploy.lock')) throw new Error('Use the installed Bash bootstrap so flock covers deployment and recovery');
@@ -35,4 +39,4 @@ try {
     else if(action==='--restore'&&process.argv[3]) await deployer.restore(process.argv[3]);
     else throw new Error('Unknown command');
   }
-} catch(error) { console.error(error.message);process.exitCode=1; }
+} catch(error) { console.error(JSON.stringify(safeFailure(error)));process.exitCode=1; }

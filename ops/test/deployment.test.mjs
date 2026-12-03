@@ -5,8 +5,9 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { createDeployer, health, currentRelease } from '../deploy.mjs';
-import { execute, json, atomic, production, exists, releasePattern } from '../common.mjs';
+import { execute, json, atomic, production, exists, releasePattern, snapshotStatus } from '../common.mjs';
 import { validateBackup, restoreApplication, createBackup, cleanupBackups } from '../backup.mjs';
 
 const linux=process.platform==='linux';
@@ -50,7 +51,7 @@ async function fixture(t) {
       if(args.includes('build')) await build(options.cwd,'new');
       return 'fixture command passed';
     }
-    if(command==='sudo') {if(restartFailure && (await realpath(app)).includes('/release-'))throw new Error('Injected restart failure');return '';}
+    if(command==='sudo') {if(restartFailure && args.includes('restart') && !args.includes('-l') && (await realpath(app)).includes('/release-'))throw new Error('Injected restart failure');return '';}
     if(command==='systemctl')return args.includes('--property=User')?cfg.user:args.includes('--property=WorkingDirectory')?join(app,'server'):'0';
     if(command===process.execPath&&args.includes('--test'))return 'fixture deployment tools tests passed';
     const result=await execute(command,args,options);
@@ -192,4 +193,173 @@ test('Git stash survives activation and is retained in original legacy checkout'
   const state=await f.create().deploy();
   const stashes=await execute('git',['stash','list'],{cwd:state.previousRelease});
   assert.ok(stashes.includes('fixture-security-hardening'));
+});
+
+test('divergent Git history is rejected without changing the active checkout',{skip:!linux},async t=>{
+  const f=await fixture(t);await writeFile(join(f.cfg.app,'version.txt'),'unpublished local commit');
+  await f.git('add','version.txt');await f.git('commit','-qm','divergent local commit');
+  await assert.rejects(f.create().deploy());
+  assert.equal((await json(join(f.cfg.state,'deployment.json'))).failureReason.code,'divergent_history');
+  assert.equal(await readFile(join(f.cfg.app,'version.txt'),'utf8'),'unpublished local commit');
+});
+
+test('manual file changes during staging are retained and activation is refused',{skip:!linux},async t=>{
+  const f=await fixture(t);
+  await assert.rejects(f.create({run:async(command,args,options)=>{
+    const result=await f.run(command,args,options);
+    if(command==='npm'&&args.includes('build'))await writeFile(join(f.cfg.app,'version.txt'),'operator edit during staging');
+    return result;
+  }}).deploy());
+  assert.equal(await readFile(join(f.cfg.app,'version.txt'),'utf8'),'operator edit during staging');
+  assert.equal((await json(join(f.cfg.state,'deployment.json'))).failureReason.code,'working_tree_changed');
+});
+
+test('restore through frozen code works when current tools/state are corrupt, without reverting operational data',{skip:!linux},async t=>{
+  const f=await fixture(t);const state=await f.create().deploy();
+  const frozen=join(f.cfg.state,'tools/recovery');await cp(ops,frozen,{recursive:true});
+  await writeFile(join(f.cfg.state,'tools/current/cli.mjs'),'invalid latest deployment code');
+  await writeFile(join(f.cfg.state,'deployment.json'),'incomplete-state');
+  await assert.rejects(snapshotStatus(f.cfg));
+  await writeFile(join(f.cfg.app,'server/.env'),'PORT=4020\nGOOGLE_REFRESH_TOKEN=private-fixture-newest\n');
+  await writeFile(f.cfg.access,'[{"id":"newest-access"}]');
+  const recovery=await import(pathToFileURL(join(frozen,'deploy.mjs')));
+  const result=await recovery.createDeployer(f.cfg,f.deps).restore(state.backup);
+  assert.equal(result.status,'manual_recovery_success');
+  assert.equal(await readFile(join(f.cfg.app,'version.txt'),'utf8'),'old');
+  assert.ok((await readFile(join(f.cfg.app,'server/.env'),'utf8')).includes('private-fixture-newest'));
+  assert.ok((await readFile(f.cfg.access,'utf8')).includes('newest-access'));
+});
+
+test('manual restore health failure returns to current release and preserves successful state',{skip:!linux},async t=>{
+  const f=await fixture(t);const deployed=await f.create().deploy();const current=await realpath(f.cfg.app);
+  await assert.rejects(f.create({health:async path=>{if(path.includes('/restore-'))throw new Error('Injected restore health failure');return {service:true};}}).restore(deployed.backup));
+  assert.equal(await realpath(f.cfg.app),current);
+  assert.equal((await json(join(f.cfg.state,'deployment.json'))).status,'rollback_success');
+  assert.equal((await json(join(f.cfg.state,'last-successful.json'))).commit,f.target);
+});
+
+test('first manual recovery migrates original checkout while preserving live operational data',{skip:!linux},async t=>{
+  const f=await fixture(t);const backup=await createBackup(f.cfg,f.cfg.app,f.old,null,f.run);
+  await f.create().restore(backup);
+  assert.ok((await lstat(f.cfg.app)).isSymbolicLink());
+  assert.equal(await readFile(join(f.cfg.app,'version.txt'),'utf8'),'old');
+  assert.ok((await readFile(join(f.cfg.app,'server/.env'),'utf8')).includes('private-fixture'));
+  assert.equal((await json(join(f.cfg.state,'deployment.json'))).status,'manual_recovery_success');
+});
+
+test('command timeout kills a process that ignores SIGTERM',{skip:!linux},async()=>{
+  const started=Date.now();
+  await assert.rejects(execute(process.execPath,['-e',"process.on('SIGTERM',()=>{});setInterval(()=>{},1000)"],{timeout:200}));
+  assert.ok(Date.now()-started<7000);
+});
+
+test('atomic state writes never expose partial JSON to concurrent readers',{skip:!linux},async t=>{
+  const f=await fixture(t);const file=join(f.cfg.state,'atomic-fixture.json');await atomic(file,{version:0});
+  await Promise.all([
+    (async()=>{for(let i=1;i<=50;i++)await atomic(file,{version:i,payload:'x'.repeat(1000)});})(),
+    (async()=>{for(let i=0;i<100;i++)assert.ok(Number.isInteger(JSON.parse(await readFile(file,'utf8')).version));})()
+  ]);
+  assert.equal((await json(file)).version,50);
+});
+
+test('maintenance failure after successful health does not roll back a healthy release',{skip:!linux},async t=>{
+  const f=await fixture(t);let checks=0;
+  const state=await f.create({free:async()=>{if(++checks>3)throw new Error('Injected cleanup disk-stat error');return 1e12;}}).deploy();
+  assert.equal(state.status,'success');assert.equal((await json(join(f.cfg.state,'last-successful.json'))).commit,f.target);
+  assert.ok(f.logs.some(line=>line.includes('maintenance_warning')));
+});
+
+test('interrupted activation is recovered on the next invocation and can be retried',{skip:!linux},async t=>{
+  const f=await fixture(t),ready=join(f.root,'activation-ready');
+  const childCode=`
+    import {createDeployer} from ${JSON.stringify(pathToFileURL(join(ops,'deploy.mjs')).href)};
+    import {execute} from ${JSON.stringify(pathToFileURL(join(ops,'common.mjs')).href)};
+    import {mkdir,writeFile} from 'node:fs/promises'; import {join} from 'node:path';
+    const cfg=JSON.parse(process.argv[1]);
+    const run=async(c,a,o={})=>{
+      if(c==='systemctl')return a.includes('--property=User')?cfg.user:a.includes('--property=WorkingDirectory')?join(cfg.app,'server'):'0';
+      if(c==='sudo')return '';
+      if(c==='npm'){
+        if(a[0]==='ci'&&a.includes('server')){await mkdir(join(o.cwd,'server/node_modules/express'),{recursive:true});await writeFile(join(o.cwd,'server/node_modules/express/package.json'),'{}');}
+        if(a.includes('build')){await mkdir(join(o.cwd,'client/dist/assets'),{recursive:true});await writeFile(join(o.cwd,'client/dist/index.html'),'<script src="/assets/new.js"></script>');await writeFile(join(o.cwd,'client/dist/assets/new.js'),'fixture');}return '';
+      }
+      if(c===process.execPath&&a.includes('--test'))return '';
+      return execute(c,a,o);
+    };
+    await createDeployer(cfg,{run,user:()=>cfg.user,free:async()=>1e12,output:()=>{},health:async()=>{
+      await writeFile(${JSON.stringify(ready)},'ready');await new Promise(()=>setInterval(()=>{},1000));
+    }}).deploy();
+  `;
+  const child=spawn(process.execPath,['--input-type=module','-e',childCode,JSON.stringify(f.cfg)],{stdio:['ignore','pipe','pipe']});
+  t.after(()=>child.kill('SIGKILL'));
+  let errors='';child.stderr.on('data',chunk=>{errors+=chunk;});
+  for(let i=0;i<300&&!await exists(ready)&&child.exitCode===null;i++)await new Promise(resolve=>setTimeout(resolve,30));
+  assert.ok(await exists(ready),errors||'Child did not reach activation health phase');
+  child.kill('SIGKILL');await new Promise(resolve=>child.once('exit',resolve));
+  await f.create().recover();
+  assert.equal((await json(join(f.cfg.state,'deployment.json'))).status,'rollback_success');
+  assert.equal(await readFile(join(f.cfg.app,'version.txt'),'utf8'),'old');
+  assert.equal((await f.create().deploy()).status,'success');
+});
+
+test('bounded health verifies loopback, correct running release, HTTP 401, public build/assets and no restart loop',{skip:!linux},async t=>{
+  const f=await fixture(t),html=await readFile(join(f.cfg.app,'client/dist/index.html'),'utf8');let mode='ok',restartQueries=0;const requests=[];
+  const run=async(c,a)=>{
+    if(c==='ss')return `LISTEN 0 128 ${mode==='wildcard'?'0.0.0.0':'127.0.0.1'}:${f.cfg.port} 0.0.0.0:* users:(("node",pid=123,fd=1))`;
+    if(c==='readlink')return mode==='old-process'?f.root:join(f.cfg.app,'server');
+    if(a.includes('--property=NRestarts'))return mode==='loop'?String(restartQueries++):'0';
+    if(a.includes('--property=ExecMainStatus'))return mode==='fatal'?'1':'0';
+    return '';
+  };
+  const fetcher=async url=>{
+    requests.push(url);const path=new URL(url).pathname;
+    if(path==='/api/orders')return new Response('{}',{status:mode==='api'?200:401});
+    if(path==='/health')return Response.json({ok:true});
+    if(path==='/')return new Response(html,{status:mode==='website'?503:200});
+    return new Response(await readFile(join(f.cfg.app,'client/dist',path)),{status:mode==='asset'?404:200});
+  };
+  const result=await health(f.cfg,f.cfg.app,run,{attempts:1,wait:async()=>{},fetcher});
+  assert.equal(result.sheetsIntegration,'not-tested-by-health-check');
+  for(const failure of ['wildcard','old-process','loop','fatal','api','website','asset']){
+    mode=failure;restartQueries=0;await assert.rejects(health(f.cfg,f.cfg.app,run,{attempts:1,wait:async()=>{},fetcher}));
+  }
+  assert.ok(requests.every(url=>!url.includes('googleapis.com')));
+});
+
+test('private bootstrap umask still produces a traversable public build for Caddy',{skip:!linux},async t=>{
+  const f=await fixture(t),previous=process.umask(0o077);
+  try {
+    await f.create().deploy();
+    for(const path of [f.cfg.releases,await currentRelease(f.cfg),join(f.cfg.app,'client'),join(f.cfg.app,'client/dist')])
+      assert.equal((await lstat(path)).mode&0o777,0o755);
+    assert.equal((await lstat(join(f.cfg.app,'client/dist/assets/app-new.js'))).mode&0o777,0o644);
+    assert.equal((await lstat(f.cfg.shared)).mode&0o777,0o700);
+  }finally{process.umask(previous);}
+});
+
+test('Node bootstrap inherits flock ownership until process exit',{skip:!linux},async t=>{
+  const root=await mkdtemp(join(tmpdir(),'floo-node-lock-'));t.after(()=>rm(root,{recursive:true,force:true}));
+  const lock=join(root,'deploy.lock');
+  const result=await execute('bash',['-c','exec 9>"$1"; flock -n 9; exec "$2" --input-type=module -e \'import {readlink} from "node:fs/promises";console.log(await readlink("/proc/self/fd/9"));\'','fixture',lock,process.execPath]);
+  assert.equal(result.trim(),lock);await execute('flock',['-n',lock,'true']);
+});
+
+test('release cleanup removes only registered old clean staging directories and preserves stashes/manual paths',{skip:!linux},async t=>{
+  const f=await fixture(t);const first=await f.create().deploy();
+  const obsolete=join(f.cfg.releases,'release-20200101T000000Z-'+f.target.slice(0,12)+'-12345678');
+  const stashed=join(f.cfg.releases,'release-20200102T000000Z-'+f.target.slice(0,12)+'-87654321');
+  for(const path of [obsolete,stashed]) {
+    await execute('git',['clone','-q','--no-hardlinks',f.cfg.app,path]);
+    await atomic(join(f.cfg.state,'managed-releases',path.split('/').pop()+'.json'),{
+      schema:1,app:f.cfg.app,path,commit:f.target,createdAt:'2020-01-01T00:00:00Z',activated:false
+    });
+  }
+  await writeFile(join(stashed,'version.txt'),'preserve security patch');await execute('git',['stash','push','-m','preserve-me'],{cwd:stashed});
+  const development=join(f.root,'development');await execute('git',['clone','-q',f.cfg.origin,development]);
+  await writeFile(join(development,'version.txt'),'next');await execute('git',['add','version.txt'],{cwd:development});
+  await execute('git',['-c','user.email=fixture@example.invalid','-c','user.name=Fixture','commit','-qm','next target'],{cwd:development});
+  await execute('git',['push','-q','origin','master'],{cwd:development});
+  await f.create().deploy();
+  assert.equal(await exists(obsolete),false);assert.equal(await exists(stashed),true);
+  assert.ok(await exists(first.previousRelease));assert.ok(await exists(first.targetRelease));
 });

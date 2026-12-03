@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile, readdir, rm, lstat, realpath, copyFile } from 'node:fs/promises';
 import { join, resolve, dirname, relative, isAbsolute } from 'node:path';
-import { backupPattern, privateDir, execute, digest, id, exists, json, inside, validateBuild } from './common.mjs';
+import { backupPattern, privateDir, execute, digest, fileDigest, id, exists, json, inside, validateBuild } from './common.mjs';
 import { envValue } from './sheets-report.mjs';
 
 const important = ['server/index.js','server/package-lock.json','server/node_modules/express/package.json','client/dist/index.html'];
@@ -27,7 +27,7 @@ export async function createBackup(cfg, app, commit, state, run = execute) {
   try {
     await run('tar',['-cf',join(temp,'application.tar'),'-C',app,'--exclude=./server/.env','--exclude=./server/.runtime','.']);
     const manifest={schema:1,application:'floo-production',automated:true,filename:name,commit,createdAt:new Date().toISOString(),
-      deploymentState:state,applicationSha256:digest(await readFile(join(temp,'application.tar'))),operational:{}};
+      deploymentState:state,applicationSha256:await fileDigest(join(temp,'application.tar')),operational:{}};
     await privateDir(join(temp,'recovery-only'));
     for(const [label,path] of [['environment',join(app,'server/.env')],['accessRequests',cfg.access]]) {
       if(!await exists(path)) throw new Error('Operational recovery file missing: '+label);
@@ -52,13 +52,13 @@ export async function createBackup(cfg, app, commit, state, run = execute) {
         } catch(error) {if(error.code!=='ENOENT')throw new Error('Cache snapshot could not be validated');}
       }
       await run('tar',['-cf',join(temp,'recovery-only/cache.tar'),'-C',snapshot,'.']);
-      manifest.operational.cache={path:cache,filename:'cache.tar',scope:'atomic root JSON snapshots; excludes live metrics and locks',sha256:digest(await readFile(join(temp,'recovery-only/cache.tar')))};
+      manifest.operational.cache={path:cache,filename:'cache.tar',scope:'atomic root JSON snapshots; excludes live metrics and locks',sha256:await fileDigest(join(temp,'recovery-only/cache.tar'))};
     }
     await writeFile(join(temp,'manifest.json'),JSON.stringify(manifest),{mode:0o600});
     const members=['manifest.json','application.tar','recovery-only/environment.snapshot','recovery-only/accessRequests.snapshot'];
     if(manifest.operational.cache) members.push('recovery-only/cache.tar');
     await run('tar',['-czf',file,'-C',temp,...members]);
-    await writeFile(file+'.sha256',digest(await readFile(file))+'\n',{mode:0o600});
+    await writeFile(file+'.sha256',await fileDigest(file)+'\n',{mode:0o600});
     // umask alone is not sufficient when this module is called from a different context.
     const { chmod }=await import('node:fs/promises'); await chmod(file,0o600); await chmod(file+'.sha256',0o600);
     await validateBackup(cfg,file,run);
@@ -69,7 +69,7 @@ export async function validateBackup(cfg,file,run=execute) {
   if(dirname(resolve(file))!==resolve(cfg.backups) || !backupPattern.test(file.split('/').pop())) throw new Error('Invalid managed backup path');
   if(!(await lstat(file)).isFile() || (await lstat(file)).isSymbolicLink()) throw new Error('Backup must be a regular file');
   const expected=(await readFile(file+'.sha256','utf8')).trim();
-  if(!/^[a-f0-9]{64}$/.test(expected) || digest(await readFile(file))!==expected) throw new Error('Backup SHA-256 mismatch');
+  if(!/^[a-f0-9]{64}$/.test(expected) || await fileDigest(file)!==expected) throw new Error('Backup SHA-256 mismatch');
   const names=(await run('tar',['-tzf',file])).trim().split('\n');
   const allowed=['manifest.json','application.tar','recovery-only/environment.snapshot','recovery-only/accessRequests.snapshot'];
   if(names.length<allowed.length || names.length>allowed.length+1 || names.some(n=>![...allowed,'recovery-only/cache.tar'].includes(n)) || new Set(names).size!==names.length) throw new Error('Invalid backup archive members');
@@ -80,7 +80,7 @@ export async function validateBackup(cfg,file,run=execute) {
     // Extract fixed members as bytes; never trust archive paths/symlinks for outer extraction.
     await run('tar',['-xzf',file,'-C',temp,'application.tar']);
     if(!(await lstat(join(temp,'application.tar'))).isFile() || (await lstat(join(temp,'application.tar'))).isSymbolicLink()) throw new Error('Invalid inner archive');
-    if(digest(await readFile(join(temp,'application.tar')))!==manifest.applicationSha256) throw new Error('Application archive checksum mismatch');
+    if(await fileDigest(join(temp,'application.tar'))!==manifest.applicationSha256) throw new Error('Application archive checksum mismatch');
     const entries=(await run('tar',['-tf',join(temp,'application.tar')])).trim().split('\n').map(n=>n.replace(/^\.\//,''));
     if(entries.some(n=>isAbsolute(n)||n.split('/').includes('..')||['server/.env','server/.runtime'].some(x=>n===x||n.startsWith(x+'/')))) throw new Error('Unsafe application archive paths');
     for(const member of important) if(!entries.includes(member)) throw new Error('Recovery archive is incomplete: '+member);
@@ -95,7 +95,7 @@ export async function validateBackup(cfg,file,run=execute) {
       await run('tar',['-xzf',file,'-C',temp,'recovery-only/cache.tar']);
       if(!(await lstat(join(temp,'recovery-only'))).isDirectory() || (await lstat(join(temp,'recovery-only'))).isSymbolicLink() ||
         !(await lstat(join(temp,'recovery-only/cache.tar'))).isFile() || (await lstat(join(temp,'recovery-only/cache.tar'))).isSymbolicLink()) throw new Error('Unsafe cache recovery archive');
-      if(digest(await readFile(join(temp,'recovery-only/cache.tar')))!==manifest.operational.cache.sha256) throw new Error('Cache recovery checksum mismatch');
+      if(await fileDigest(join(temp,'recovery-only/cache.tar'))!==manifest.operational.cache.sha256) throw new Error('Cache recovery checksum mismatch');
       await run('tar',['-tf',join(temp,'recovery-only/cache.tar')]);
     }
     return manifest;
