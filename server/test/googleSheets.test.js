@@ -26,7 +26,7 @@ test('Sheets transport never implicitly replays a failed read outside the quota 
       assert.equal(options.retry, false);
       throw { response: { status: 401, data: { error: 'fixture' } } };
     } }
-  });
+  }, { log: () => {} });
   await assert.rejects(client.spreadsheets.get({ spreadsheetId: 'fixture' }, { retry: false }));
   assert.equal(reads, 1);
 });

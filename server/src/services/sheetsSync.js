@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { SheetsStore } from './sheetsStore.js';
 import { createSheetsGateway, sheetsFailure } from './sheetsGateway.js';
 import { readChannelPeriods } from './sheetReader.js';
+import { sheetsLog } from './sheetsTelemetry.js';
 
 const hash = value => createHash('sha256').update(value).digest('hex').slice(0, 24);
 const messages = {
@@ -17,13 +18,14 @@ const messages = {
 
 export function createSheetsSync({ root, sheetIds, clientFactory, credentialIdentity,
   ttlMs = 60000, metadataTtlMs = 600000, now = Date.now,
-  log = event => console.info(JSON.stringify(event)), gatewayOptions = {} }) {
+  log = sheetsLog, gatewayOptions = {} }) {
   const store = new SheetsStore(root);
   const authKey = hash(credentialIdentity);
   const request = createSheetsGateway({ store, authKey, now, log, ...gatewayOptions });
   const flights = new Map();
   const keyFor = (channel, id) => hash(channel + ':' + id);
   function singleFlight(key, fn) {
+    if (flights.has(key)) log({event:'sheets_deduplicated'});
     if (!flights.has(key)) flights.set(key, Promise.resolve().then(fn).finally(() => flights.delete(key)));
     return flights.get(key);
   }
@@ -79,6 +81,7 @@ export function createSheetsSync({ root, sheetIds, clientFactory, credentialIden
           const value = entry?.value;
           const error = entry?.error;
           const stale = Boolean(value && error);
+          if(stale) log({event:'sheets_stale_fallback',channel,period,lastSuccessAt:new Date(entry.lastSuccess).toISOString()});
           return {
             period, ...value, items: value?.items || [],
             warning: error ? `${channel} (${period}): ${error === 'missing_tab' ? 'Tab sumber hilang.' : messages[error] || messages.unavailable} ${value ? 'Data terakhir tetap ditampilkan.' : 'Belum ada data tersimpan.'}` : value?.warning,
@@ -101,6 +104,7 @@ export function createSheetsSync({ root, sheetIds, clientFactory, credentialIden
         const key = keyFor(channel, id);
         return Promise.all(periods.map(async sourcePeriod => {
           const cached = await store.read('source-' + key + '-' + sourcePeriod).catch(() => null);
+          if(cached?.value) log({event:'sheets_stale_fallback',channel,period:sourcePeriod,lastSuccessAt:new Date(cached.lastSuccess).toISOString()});
           return { ...cached?.value, period: sourcePeriod, items: cached?.value?.items || [],
             warning: `${channel}: penyimpanan sinkronisasi sibuk. ${cached?.value ? 'Data terakhir tetap ditampilkan.' : 'Data belum tersedia.'}`,
             sync: { channel, period: sourcePeriod, status: cached?.value ? 'stale' : 'unavailable', stale: Boolean(cached?.value), errorCode: 'storage',

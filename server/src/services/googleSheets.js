@@ -1,6 +1,7 @@
 import { google } from 'googleapis';
 import { env } from '../config/env.js';
 import { AppError } from '../utils/appError.js';
+import { sheetsLog } from './sheetsTelemetry.js';
 
 let sheetsClient;
 export function createSheetsAuth(){
@@ -38,12 +39,22 @@ export function getSheetsClient(){
   return sheetsClient;
 }
 
-export function sheetsClientForAuth(auth) {
+export function sheetsClientForAuth(auth, { log = sheetsLog } = {}) {
   // Prevent OAuth2Client's implicit 401/403 request replay outside our quota gate.
   const transport = {
     async request(options) {
       const headers = await auth.getRequestHeaders(options.url);
-      return auth.transporter.request({ ...options, headers: { ...options.headers, ...headers }, retry: false });
+      const operation=String(options.url).includes('values:batchGet')?'values.batchGet':String(options.params?.fields).includes('rowData')?'formats.get':'metadata.get';
+      const started=Date.now();
+      log({event:'sheets_http_request',operation});
+      try {
+        const response=await auth.transporter.request({ ...options, headers: { ...options.headers, ...headers }, retry: false });
+        log({event:'sheets_http_result',operation,httpStatus:response.status||200,durationMs:Date.now()-started});
+        return response;
+      } catch(error) {
+        log({event:'sheets_http_result',operation,httpStatus:Number(error?.response?.status)||0,durationMs:Date.now()-started});
+        throw error;
+      }
     }
   };
   return google.sheets({ version: 'v4', auth: transport });

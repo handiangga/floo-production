@@ -1,4 +1,5 @@
 import { delay } from './sheetsStore.js';
+import { sheetsLog } from './sheetsTelemetry.js';
 
 export function sheetsFailure(error) {
   const data = error?.response?.data;
@@ -19,7 +20,7 @@ export class SheetsFailure extends Error {
 }
 
 export function createSheetsGateway({ store, authKey, now = Date.now, sleep = delay, random = Math.random,
-  log = event => console.info(JSON.stringify(event)), maxRetries = 2, limit = 30 }) {
+  log = sheetsLog, maxRetries = 2, limit = 30 }) {
   // A hard ceiling even when someone accidentally configures a higher value.
   limit = Number.isFinite(Number(limit)) ? Math.min(30, Math.max(1, Math.floor(Number(limit)))) : 30;
   maxRetries = Math.min(2, Math.max(0, Math.floor(Number(maxRetries)) || 0));
